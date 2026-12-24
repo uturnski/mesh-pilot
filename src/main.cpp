@@ -515,7 +515,8 @@ void drawRadios() {
     lcd.drawString("Disconnect the phone app and retry.",12,82,2);
     lcd.drawString("Keep the Heltec powered nearby.",12,109,2);
   }
-  button(12,184,190,"Scan again");button(212,184,96,"Calibrate");
+  smallButton(12,179,144,25,"Forget saved radio");smallButton(164,179,144,25,"Clear BLE bonds");
+  smallButton(12,210,190,25,"Scan again");smallButton(212,210,96,25,"Calibrate");
 }
 void drawPin() {
   screen=Screen::PIN;
@@ -617,6 +618,14 @@ void connectRadio(bool automatic) {
   nearby.active=false;nearby.count=0;discoveryInfo="Tap Scan to check for nearby repeaters.";
   networkAction=NetworkAction::NONE;remoteWaiting=false;haveProbeTarget=false;resetRemoteSession();networkResult="No remote test yet";
   haveStats[0]=haveStats[1]=haveStats[2]=false;statsBaseline=false;rawHeard=0;haveHeard=false;replyOverflow.store(false);
+  commandChar=nullptr;
+  linkActive=false;
+  if(client && client->isConnected()) { client->disconnect(); delay(300); }
+  if(client) NimBLEDevice::deleteClient(client);
+  client=NimBLEDevice::createClient();
+  client->setClientCallbacks(&clientCallbacks,false);
+  client->setConnectTimeout(10);
+  clearReplies();
   bool connected=false;
   for(int attempt=0;attempt<2;attempt++) {
     if(attempt) { linkScreen("Retrying connection...","One more attempt. Please wait.");delay(800); }
@@ -635,7 +644,13 @@ void connectRadio(bool automatic) {
   if(!commandChar || (!commandChar->canWrite() && !commandChar->canWriteNoResponse()) || !notifyChar || !notifyChar->canNotify()) {
     failLink("Radio service is incompatible.",false);return;
   }
-  if(!notifyChar->subscribe(true,notifyRadio,true)) { failLink("Cannot subscribe to radio.");return; }
+  bool subscribed=false;
+  for(int attempt=0;attempt<3 && client->isConnected();attempt++) {
+    if(notifyChar->subscribe(true,notifyRadio,true)){subscribed=true;break;}
+    Serial.printf("BLE subscribe attempt %d failed; client error %d; bonded=%d\n",attempt+1,client->getLastError(),NimBLEDevice::isBonded(NimBLEAddress(std::string(activeAddress.c_str()),activeAddressType)));
+    delay(350);
+  }
+  if(!subscribed) { failLink("Cannot subscribe. Scan or forget bond.",false);return; }
   // Start companion session before all other commands.
   uint8_t start[]={0x01,0,0,0,0,0,0,0,'C','Y','D'};
   linkActive=true;
@@ -1352,7 +1367,7 @@ void setup() {
   autoConnectEnabled=prefs.getBool("autolink",true);
   // Migrate an earlier installation only when exactly one stored bond matches
   // this terminal's existing per-radio message journal. Never guess a peer.
-  if(!prefs.getString("radioAddr","").length()&&storageReady) {
+  if(!prefs.getBool("bondMigrationDisabled",false)&&!prefs.getString("radioAddr","").length()&&storageReady) {
     String candidate;uint8_t candidateType=0;int matches=0;
     for(int i=0;i<NimBLEDevice::getNumBonds();i++) {
       NimBLEAddress address=NimBLEDevice::getBondedAddress(i);String id=address.toString().c_str(),fileId=id;fileId.replace(":","");
@@ -1499,6 +1514,17 @@ void loop() {
         if(client->isConnected()) client->disconnect();
         drawRadios();
       }
+    } else if(screen==Screen::RADIOS && y>=179 && y<204 && x>=12 && x<=308) {
+      static uint32_t confirmAt=0;static int confirmAction=0;
+      int action=x<160?1:2;
+      if(confirmAction!=action || !confirmAt || millis()-confirmAt>5000){confirmAction=action;confirmAt=millis();header("Tap same option again to confirm");smallButton(12,179,144,25,"Forget saved radio");smallButton(164,179,144,25,"Clear BLE bonds");smallButton(12,210,190,25,"Scan again");smallButton(212,210,96,25,"Calibrate");}
+      else {confirmAt=0;cancelReconnect();startupReconnect=false;
+        if(client && client->isConnected()){client->disconnect();delay(300);}
+        if(action==2)NimBLEDevice::deleteAllBonds();
+        else {String addr=prefs.getString("radioAddr","");if(addr.length())NimBLEDevice::deleteBond(NimBLEAddress(std::string(addr.c_str()),prefs.getUChar("radioType",0)));}
+        prefs.remove("radioAddr");prefs.remove("radioName");prefs.remove("radioType");prefs.putBool("bondMigrationDisabled",true);
+        activeAddress="";activeName="";commandChar=nullptr;ready=false;linkActive=false;clearReplies();scan();}
+    } else if(screen==Screen::RADIOS && y>=210 && y<=235) {if(x<=202)scan();else if(x>=212)calibration();
     } else if(screen==Screen::RADIOS && x>=12 && x<=308 && y>=42 && y<178) {
       int row=(y-42)/34;
       if((y-42)%34<30 && row<int(radios.size())) { selected=row;pinText="";drawPin(); }
