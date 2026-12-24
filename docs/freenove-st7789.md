@@ -57,3 +57,10 @@ The USB serial boot banner identifies the Freenove profile at 115200 baud.
 The existing radio protocol, UI layout and features are unchanged. The display
 profile is based on the prior ST7789 configuration, not a new on-device
 verification. A successful compile will not establish hardware compatibility.
+
+## Continuous integration
+
+Pushes to the Freenove branch initiate the firmware build matrix. In GitHub
+Actions, select the completed run and download the `mesh-pilot-freenove_st7789`
+artifact only after the build succeeds. It contains separate bootloader,
+partition-table and application binaries, not a merged flash image.
