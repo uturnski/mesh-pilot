@@ -1,6 +1,102 @@
 #pragma once
 // Original Mesh Pilot navigation and passive local-radio views.
+// Bounded counters for the radio's passive BLE report stream, not mesh-wide traffic.
+struct ActivityStats {
+  static constexpr uint8_t Bins=30;
+  uint16_t count[Bins]{};
+  uint32_t types[4]{},total=0,tick=0;
+  uint8_t head=0,used=0;
+  void clear(){*this=ActivityStats{};}
+  bool advance(uint32_t now){
+    if(!used){tick=now;used=1;return true;}
+    uint32_t steps=(now-tick)/60000u;if(!steps)return false;
+    tick+=steps*60000u;
+    if(steps>=Bins){memset(count,0,sizeof(count));head=0;used=Bins;return true;}
+    while(steps--){head=(head+1)%Bins;count[head]=0;if(used<Bins)used++;}
+    return true;
+  }
+  void add(const activity::Frame& f){
+    advance(f.at);if(count[head]<65535)count[head]++;
+    if(total<UINT32_MAX)total++;
+    uint8_t kind=!f.valid?3:(f.type==2||f.type==5)?0:f.type==4?1:f.type==3?2:3;
+    if(types[kind]<UINT32_MAX)types[kind]++;
+  }
+  uint16_t bin(uint8_t age)const{return age<used?count[(head+Bins-age)%Bins]:0;}
+};
+bool activityStatsSelfTest(){
+  ActivityStats s;activity::Frame f;f.at=100;f.valid=true;f.type=4;s.add(f);
+  f.type=5;s.add(f);if(s.total!=2||s.bin(0)!=2||s.types[0]!=1||s.types[1]!=1)return false;
+  f.at=60100;f.type=3;s.add(f);if(s.bin(0)!=1||s.bin(1)!=2||s.types[2]!=1)return false;
+  if(!s.advance(1800100)||s.bin(0)||s.bin(29)!=1)return false;
+  s.advance(3600100);if(s.bin(29)||s.total!=3)return false;
+  s.clear();f.at=0xfffffff0u;s.add(f);s.advance(f.at+60000u);return s.bin(0)==0&&s.bin(1)==1;
+}
+
 activity::Ring<32> activityLog;
+ActivityStats activityStats;
+bool statsOpen=false,statsDirty=false;
+uint8_t statsPage=0;
+void statsLabel(const String& label,int x,int y,uint16_t color=TFT_WHITE){
+  lcd.setTextColor(color,BG);lcd.drawString(label,x,y,1);
+}
+void paintActivityStats(){
+  if(lcd.suspended())return;
+  lcd.fillRect(0,36,320,141,BG);
+  if(statsPage==0){
+    statsLabel(String(activityStats.total)+" frames this session",12,40,ACCENT);
+    uint16_t peak=1;uint32_t recent=0;
+    for(uint8_t age=0;age<ActivityStats::Bins;age++){uint16_t n=activityStats.bin(age);if(n>peak)peak=n;recent+=n;}
+    statsLabel(String(recent)+" in last 30 min",172,40);
+    statsLabel(String(peak),4,57);statsLabel("0",4,142);
+    lcd.drawLine(31,145,303,145,TFT_DARKGREY);lcd.drawLine(31,56,31,145,TFT_DARKGREY);
+    for(int age=29;age>=0;age--){
+      int x=33+(29-age)*9;
+      if(age>=activityStats.used){lcd.fillRect(x,143,7,2,TFT_DARKGREY);continue;}
+      uint16_t n=activityStats.bin(age);
+      if(n){int h=max(1,int(uint32_t(n)*88/peak));lcd.fillRect(x,145-h,7,h,age?ACCENT:TFT_ORANGE);}
+      else lcd.fillRect(x,144,7,1,ACCENT);
+    }
+    statsLabel("-29m",31,153);statsLabel("now",278,153);
+    statsLabel("Packets/min; orange = current partial minute",12,165);
+  }else if(statsPage==1){
+    const activity::Frame* newest=activityLog.newest(0);
+    statsLabel(newest?String("RSSI ")+String(newest->rssi)+" dBm":"RSSI (dBm)",12,40,ACCENT);
+    statsLabel(newest?String("SNR ")+String(newest->snr/4.0f,1)+" dB":"SNR (dB)",12,105,TFT_YELLOW);
+    statsLabel("0",4,52);statsLabel("-128",4,89);statsLabel("+32",4,118);statsLabel("-32",4,154);
+    lcd.drawLine(39,94,306,94,TFT_DARKGREY);lcd.drawLine(39,160,306,160,TFT_DARKGREY);
+    lcd.drawLine(39,137,306,137,PANEL);
+    int px=-1,pr=0,ps=0;
+    for(int i=int(activityLog.size)-1;i>=0;i--){
+      const auto* f=activityLog.newest(i);int x=306-i*8;
+      int r=94-(int(f->rssi)+128)*40/128;r=constrain(r,54,94);
+      int s=160-(int(f->snr)+128)*42/255;s=constrain(s,118,160);
+      if(px>=0){lcd.drawLine(px,pr,x,r,ACCENT);lcd.drawLine(px,ps,x,s,TFT_YELLOW);}
+      lcd.fillRect(x-1,r-1,3,3,ACCENT);lcd.fillRect(x-1,s-1,3,3,TFT_YELLOW);px=x;pr=r;ps=s;
+    }
+    if(!newest)statsLabel("Waiting for received packet reports",43,71);
+    statsLabel(String(activityLog.size)+" samples, oldest to newest",12,166);
+  }else{
+    const char* labels[]={"Text","Adverts","ACKs","Other"};
+    const uint16_t colors[]={ACCENT,TFT_GREEN,TFT_YELLOW,TFT_ORANGE};
+    statsLabel("Packet types this BLE session",12,40,ACCENT);
+    uint32_t peak=1;for(auto count:activityStats.types)if(count>peak)peak=count;
+    for(int i=0;i<4;i++){
+      int y=57+i*27;statsLabel(labels[i],12,y+4);
+      lcd.fillRect(74,y,156,14,PANEL);
+      uint32_t n=activityStats.types[i];if(n)lcd.fillRect(74,y,max(1,int(uint64_t(n)*156/peak)),14,colors[i]);
+      statsLabel(String(n),240,y+4);
+    }
+    statsLabel("Other includes unknown or unparsed packets",12,166);
+  }
+  statsDirty=false;
+}
+void drawActivityStats(){
+  statsOpen=true;screen=Screen::ACTIVITY;header("RF Statistics");
+  statsLabel("Local BLE reports",205,13,ACCENT);
+  smallButton(12,177,92,27,"Traffic");smallButton(110,177,92,27,"Signal");smallButton(208,177,100,27,"Types");
+  paintActivityStats();drawNavigation(1);
+}
+
 activity::Frame activityDetail;
 activity::Evidence reception[16];
 uint8_t receptionCount=0,activityFilter=0;
@@ -25,10 +121,10 @@ void drawNavigation(uint8_t selected){
     lcd.fillRect(i*80,210,80,2,i==selected?ACCENT:PANEL);lcd.setTextColor(i==selected?ACCENT:TFT_WHITE,background);lcd.drawCentreString(names[i],i*80+40,219,2);
   }
 }
-void resetActivity(){activityLog.clear();activityPage=0;activityLive=true;activityFilter=0;watchOrigin=false;}
+void resetActivity(){activityStats.clear();statsOpen=false;statsDirty=true;activityLog.clear();activityPage=0;activityLive=true;activityFilter=0;watchOrigin=false;}
 void observeActivity(const Reply& r){
   if(fixtureMode||r.code!=0x88||r.length<4)return;
-  activity::Frame f;f.at=millis();f.rssi=int8_t(r.data[2]);f.snr=int8_t(r.data[1]);activity::parse(r.data+3,r.length-3,f);activityLog.add(f);
+  activity::Frame f;f.at=millis();f.rssi=int8_t(r.data[2]);f.snr=int8_t(r.data[1]);activity::parse(r.data+3,r.length-3,f);activityLog.add(f);activityStats.add(f);statsDirty=true;
 }
 bool activityMatches(const activity::Frame& f){
   return !activityFilter||(activityFilter==1&&f.valid&&(f.type==2||f.type==5))||(activityFilter==2&&f.valid&&f.type==4)||(activityFilter==3&&(!f.valid||(f.type!=2&&f.type!=5&&f.type!=4)));
@@ -49,10 +145,10 @@ void paintActivity(bool force=false){
     }
   }
   if(!count){lcd.setTextColor(TFT_WHITE,BG);lcd.drawString(activityLog.size?"No packets match this filter.":"Waiting for packets heard by your Heltec...",12,65,1);lcd.drawString("Passive listening; this screen transmits nothing.",12,86,1);}
-  lcd.fillRect(158,173,150,35,BG);lcd.setTextColor(TFT_WHITE,BG);lcd.drawString((String(count)+" stored  "+String(activityPage+1)+"/"+String(max(1,(count+3)/4))),166,179,1);lcd.drawString("Latest 32; this BLE session",158,195,1);
+  smallButton(158,177,82,27,"Stats");lcd.fillRect(244,173,64,35,BG);statsLabel(String(count)+" stored",246,178);statsLabel(String(activityPage+1)+"/"+String(max(1,(count+3)/4)),246,195);
 }
 void drawActivity(){
-  screen=Screen::ACTIVITY;header("Activity");
+  statsOpen=false;screen=Screen::ACTIVITY;header("Activity");
   const char* filters[]={"All","Text","Adverts","Other"};smallButton(152,4,76,26,filters[activityFilter]);smallButton(234,4,74,26,activityLive?"Pause":"Live");
   smallButton(12,177,68,27,"Older");smallButton(84,177,68,27,"Newer");paintActivity(true);drawNavigation(1);
 }
@@ -146,7 +242,8 @@ void pilotStatus(){Serial.printf("Pilot status: frames=%u; reports=%u; dirty=%d;
 void tickPilot(){
   if(receptionDirty&&millis()-receptionSaveAt>=3000)saveReception();
   if(millis()-pilotPaintAt<1000||pressed)return;pilotPaintAt=millis();
-  if(screen==Screen::ACTIVITY&&activityLive&&activityPage==0)paintActivity();
+  if(screen==Screen::ACTIVITY&&statsOpen){if(!displayDimmed&&(statsDirty||activityStats.advance(millis())))paintActivityStats();}
+  else if(screen==Screen::ACTIVITY&&activityLive&&activityPage==0)paintActivity();
   else if(screen==Screen::WATCH)paintWatch();
   else if(screen==Screen::RECEPTION){auto* e=findReception(inspectedTimestamp);if(e&&e->copies!=receptionPaintCopies)drawReception();}
   else if(screen==Screen::CHANNELS){String old=pilotStatusPaint;String value=String(ready&&linkActive?"Heltec linked":"Heltec offline")+" | Wi-Fi "+(WiFi.status()==WL_CONNECTED?"on":"off");if(value!=old)drawPilotStatus();}
@@ -157,9 +254,10 @@ bool pilotTouch(int x,int y){
   if(screen==Screen::TOOLS){if(x>=238&&x<=308&&y>=4&&y<=30){toolsPage=1-toolsPage;drawTools();return true;}if(x>=12&&x<308&&y>=42&&y<204&&(x-12)%152<144&&(y-42)%54<48){int item=toolsPage*6+((y-42)/54)*2+(x-12)/152;
     switch(item){case 0:drawNetwork();break;case 1:drawCoverage();break;case 2:drawDirectPicker();if(!contactsLoaded)requestContacts(true);break;case 3:drawChannelSlots();break;case 4:drawBotChannels();break;case 5:drawSettings();batteryWanted=true;break;case 6:drawAlertChannels();break;case 7:drawQuickTexts();break;case 8:startArchive();break;case 9:drawHelp();break;case 10:drawHeltecSetup();break;case 11:nodeFilter=2;drawNodes();if(!contactsLoaded)requestContacts();break;}}return true;}
   if(screen==Screen::ACTIVITY){
+    if(statsOpen){if(y>=177&&y<=204&&x>=12&&x<=308){statsPage=x<107?0:x<205?1:2;drawActivityStats();}return true;}
     if(y>=4&&y<=30){if(x>=152&&x<=228){activityFilter=(activityFilter+1)%4;activityPage=0;drawActivity();}else if(x>=234&&x<=308){activityLive=!activityLive;if(activityLive)activityPage=0;drawActivity();}}
     else if(y>=42&&y<170&&x>=12&&x<=308&&(y-42)%32<28){uint32_t id=activityRows[(y-42)/32];for(size_t i=0;i<activityLog.size;i++){auto* f=activityLog.newest(i);if(f->id==id){activityDetail=*f;activityLive=false;drawActivityDetail();break;}}}
-    else if(y>=177&&y<=204){if(x>=12&&x<=80){activityPage++;activityLive=false;drawActivity();}else if(x>=84&&x<=152){activityPage--;activityLive=false;drawActivity();}}return true;
+    else if(y>=177&&y<=204){if(x>=12&&x<=80){activityPage++;activityLive=false;drawActivity();}else if(x>=84&&x<=152){activityPage--;activityLive=false;drawActivity();}else if(x>=158&&x<=240){activityStats.advance(millis());drawActivityStats();}}return true;
   }
   if(screen==Screen::ACTIVITY_DETAIL){if(y>=177&&y<=205&&x>=12&&x<=308)drawActivity();return true;}
   if(screen==Screen::WATCH){
@@ -187,7 +285,8 @@ bool pilotUiSelfTest(){
   Screen original=screen;int selectedNode=nodeSelected;uint32_t stamp=inspectedTimestamp;
   activity::Frame f;uint8_t raw[]={0x15,1,0x42,9};activity::parse(raw,sizeof(raw),f);f.at=millis();f.rssi=-105;f.snr=8;activityLog.add(f);
   raw[0]=0x11;activity::parse(raw,sizeof(raw),f);activityLog.add(f);
-  drawChannels();bool ok=pilotTouch(120,225)&&screen==Screen::ACTIVITY&&activityRows[0]==2;
+  drawChannels();bool ok=activityStatsSelfTest()&&pilotTouch(120,225)&&screen==Screen::ACTIVITY&&activityRows[0]==2;
+  ok=pilotTouch(230,190)&&statsOpen&&pilotTouch(150,190)&&statsPage==1&&pilotTouch(250,190)&&statsPage==2&&pilotTouch(120,225)&&!statsOpen&&ok;statsPage=0;
   ok=pilotTouch(180,17)&&activityFilter==1&&activityRows[0]==1&&ok;
   ok=pilotTouch(40,52)&&screen==Screen::ACTIVITY_DETAIL&&activityDetail.type==5&&ok;
   ok=pilotTouch(40,188)&&screen==Screen::ACTIVITY&&ok;
