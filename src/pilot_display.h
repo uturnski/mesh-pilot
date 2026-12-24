@@ -6,6 +6,9 @@
 #ifdef MESH_PILOT_ESP32_035
 constexpr int PILOT_BACKLIGHT=27;
 constexpr const char* PILOT_BOARD="ESP32-035 / ST7796 / 480x320";
+#elif defined(MESH_PILOT_FREENOVE_ST7789)
+constexpr int PILOT_BACKLIGHT=21;
+constexpr const char* PILOT_BOARD="Freenove FNK0103B / ST7789 / 320x240";
 #else
 constexpr int PILOT_BACKLIGHT=21;
 constexpr const char* PILOT_BOARD="E32R28T / ILI9341 / 320x240";
