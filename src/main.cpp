@@ -621,8 +621,9 @@ void connectRadio(bool automatic) {
   commandChar=nullptr;
   linkActive=false;
   if(client && client->isConnected()) { client->disconnect(); delay(300); }
-  if(client) NimBLEDevice::deleteClient(client);
+  if(client && !NimBLEDevice::deleteClient(client)) { failLink("BLE client busy. Retry scan.",false);return; }
   client=NimBLEDevice::createClient();
+  if(!client) { failLink("BLE client allocation failed. Retry scan.",false);return; }
   client->setClientCallbacks(&clientCallbacks,false);
   client->setConnectTimeout(10);
   clearReplies();
@@ -1367,7 +1368,7 @@ void setup() {
   autoConnectEnabled=prefs.getBool("autolink",true);
   // Migrate an earlier installation only when exactly one stored bond matches
   // this terminal's existing per-radio message journal. Never guess a peer.
-  if(!prefs.getBool("bondMigrationDisabled",false)&&!prefs.getString("radioAddr","").length()&&storageReady) {
+  if(!prefs.getBool("bondMigrOff",false)&&!prefs.getString("radioAddr","").length()&&storageReady) {
     String candidate;uint8_t candidateType=0;int matches=0;
     for(int i=0;i<NimBLEDevice::getNumBonds();i++) {
       NimBLEAddress address=NimBLEDevice::getBondedAddress(i);String id=address.toString().c_str(),fileId=id;fileId.replace(":","");
@@ -1508,10 +1509,10 @@ void loop() {
         else if(action==2){if(direct)drawDirectPicker();else drawChannels();}
       }
     } else if(screen==Screen::LINK) {
-      if(x>=212&&x<=308&&y>=184&&y<=224&&pending==Pending::NONE&&!client->isConnected()){reconnectSuppressed=false;connectRadio(true);}
+      if(x>=212&&x<=308&&y>=184&&y<=224&&pending==Pending::NONE&&(!client||!client->isConnected())){reconnectSuppressed=false;connectRadio(true);}
       else if(x>=12 && x<=202 && y>=184 && y<=224) {
         cancelReconnect();resumeAfterReconnect=false;waitingFor=0;pending=Pending::NONE;ready=false;linkActive=false;commandChar=nullptr;
-        if(client->isConnected()) client->disconnect();
+        if(client && client->isConnected()) client->disconnect();
         drawRadios();
       }
     } else if(screen==Screen::RADIOS && y>=179 && y<204 && x>=12 && x<=308) {
@@ -1522,7 +1523,7 @@ void loop() {
         if(client && client->isConnected()){client->disconnect();delay(300);}
         if(action==2)NimBLEDevice::deleteAllBonds();
         else {String addr=prefs.getString("radioAddr","");if(addr.length())NimBLEDevice::deleteBond(NimBLEAddress(std::string(addr.c_str()),prefs.getUChar("radioType",0)));}
-        prefs.remove("radioAddr");prefs.remove("radioName");prefs.remove("radioType");prefs.putBool("bondMigrationDisabled",true);
+        prefs.remove("radioAddr");prefs.remove("radioName");prefs.remove("radioType");prefs.putBool("bondMigrOff",true);
         activeAddress="";activeName="";commandChar=nullptr;ready=false;linkActive=false;clearReplies();scan();}
     } else if(screen==Screen::RADIOS && y>=210 && y<=235) {if(x<=202)scan();else if(x>=212)calibration();
     } else if(screen==Screen::RADIOS && x>=12 && x<=308 && y>=42 && y<178) {
