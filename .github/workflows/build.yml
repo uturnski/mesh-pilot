@@ -1,7 +1,7 @@
 name: Firmware build
 on:
   push:
-    branches: [main]
+    branches: [main, freenove-st7789]
     tags: ['v*']
   pull_request:
 permissions:
@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        board: [e32r28t, esp32_035]
+        board: [e32r28t, esp32_035, freenove_st7789]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
