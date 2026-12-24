@@ -1,7 +1,7 @@
 name: Firmware build
 on:
   push:
-    branches: [main, freenove-st7789]
+    branches: [main, freenove-st7789, freenove-visual-stats]
     tags: ['v*']
   pull_request:
 permissions:
